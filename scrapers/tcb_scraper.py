@@ -2,12 +2,13 @@
 TopCashback Canada scraper.
 
 TCB's Canada category pages are paginated with `?page=N&orderBy=popularity`.
-As of the site's latest redesign, plain `requests` calls get a 403 from their
-bot protection, so we fetch with Playwright (a real browser) instead. We scrape
-the category listing rate rather than the retailer detail page because the
-current data model stores one current rate per retailer/source.
+Plain `requests` calls and headless browsers get a 403 from the site's AWS WAF,
+so CI runs this scraper in headed mode under Xvfb. We scrape the category
+listing rate rather than the retailer detail page because the current data
+model stores one current rate per retailer/source.
 """
 
+import os
 from urllib.parse import urljoin
 import re
 
@@ -17,11 +18,6 @@ from base_scraper import BaseScraper, ScrapedRate
 
 TCB_CANADA_URL = "https://www.topcashback.com/category/canada-retailers/"
 TCB_BASE_URL = "https://www.topcashback.com"
-USER_AGENT = (
-    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
-    "AppleWebKit/537.36 (KHTML, like Gecko) "
-    "Chrome/123.0.0.0 Safari/537.36"
-)
 MAX_PAGES = 30
 
 
@@ -56,10 +52,15 @@ class TCBScraper(BaseScraper):
     def scrape(self) -> list[ScrapedRate]:
         rates: list[ScrapedRate] = []
         seen_keys: set[str] = set()
+        headless = os.environ.get("TCB_HEADLESS", "false").lower() not in {
+            "0",
+            "false",
+            "no",
+        }
 
         with sync_playwright() as p:
-            browser = p.chromium.launch(headless=True)
-            context = browser.new_context(user_agent=USER_AGENT)
+            browser = p.chromium.launch(headless=headless)
+            context = browser.new_context()
             page = context.new_page()
 
             for page_number in range(1, MAX_PAGES + 1):
@@ -67,7 +68,7 @@ class TCBScraper(BaseScraper):
                 self.logger.info(f"Fetching TCB Canada page {page_number}: {url}")
 
                 try:
-                    page.goto(url, wait_until="networkidle", timeout=30000)
+                    response = page.goto(url, wait_until="networkidle", timeout=30000)
                 except Exception as e:
                     self.logger.error(f"Failed to load {url}: {e}")
                     break
@@ -84,6 +85,15 @@ class TCBScraper(BaseScraper):
                 self.logger.info(f"Found {len(cards)} TCB retailer cards on page {page_number}")
 
                 if not cards:
+                    status = response.status if response else "no response"
+                    message = (
+                        "TCB page returned no retailer cards "
+                        f"(status={status}, title={page.title()!r}, url={page.url!r})"
+                    )
+                    if page_number == 1:
+                        self.logger.error(message)
+                    else:
+                        self.logger.info(message)
                     break
 
                 for card in cards:

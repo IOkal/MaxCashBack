@@ -7,6 +7,10 @@ on:
     - cron: '0 20 * * *'
   workflow_dispatch:  # Allow manual trigger
 
+permissions:
+  contents: read
+  issues: write
+
 jobs:
   scrape:
     runs-on: ubuntu-latest
@@ -58,9 +62,11 @@ jobs:
         continue-on-error: true
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          # TopCashback's AWS WAF blocks Chromium's headless browser identity.
+          TCB_HEADLESS: "false"
         run: |
           cd scrapers
-          python tcb_scraper.py
+          xvfb-run --auto-servernum python tcb_scraper.py
 
       - name: Run Swagbucks scraper
         id: swagbucks
@@ -94,6 +100,6 @@ jobs:
           [ "${{ steps.airmiles.outcome }}" = "failure" ] && FAILED="$FAILED- Air Miles\n"
 
           gh issue create \
-            --title "Scraper failure on $(date -u +%Y-%m-%d %H:%M UTC)" \
+            --title "Scraper failure on $(date -u '+%Y-%m-%d %H:%M UTC')" \
             --label "scraper-alert" \
             --body "$(printf "The following scrapers failed during the [workflow run](${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}):\n\n${FAILED}\nData from the last successful run is still being served (at most 12h old). Check the run logs for details.")"
