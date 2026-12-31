@@ -45,11 +45,24 @@ Recommended Vercel project settings:
 
 ### GitHub Actions
 
-The daily scraper workflow lives in `.github/workflows/scrape.yml` and requires this repository secret:
+The workflow in `.github/workflows/scrape.yml` is scheduled for 08:00 and 20:00 UTC.
+Set the repository secret `DATABASE_URL` to the Supabase Postgres connection string.
+Run the same offline checks as CI from the repository root with
+`python -m unittest discover -s scrapers -p 'test_*.py'`.
 
-- `DATABASE_URL`
+TopCashback waits for retailer cards and retries transient page failures after
+5, 15 and 30 seconds. It requires complete pagination and valid, unique rates
+for at least 90% of the larger of the reported total and the verified baseline
+of 223 retailers. Review `BASELINE_RETAILERS` if the catalog changes substantially.
+A failed scrape or database write leaves the last successful batch intact.
+The site flags rates after 24 hours and the existing `current_rates` view
+excludes them after three days.
 
-That secret should point at the Supabase Postgres connection string used by the scrapers.
+Check the Actions run summary for each portal's result. A failed scraper opens
+one `scraper-alert` issue. The first repeat failure at least 24 hours after the
+issue opened escalates it and fails the workflow once. Further failures appear
+in the summary without creating more issues. The next successful refresh closes
+the issue automatically.
 
 ## AdSense Status
 

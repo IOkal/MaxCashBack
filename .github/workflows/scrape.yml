@@ -11,15 +11,22 @@ permissions:
   contents: read
   issues: write
 
+# Keep concurrent manual and scheduled runs from updating the same incident.
+concurrency:
+  group: daily-cashback-scrape
+  cancel-in-progress: false
+
 jobs:
   scrape:
     runs-on: ubuntu-latest
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v6
         with:
           python-version: '3.12'
 
@@ -29,6 +36,9 @@ jobs:
           pip install -r requirements.txt
           playwright install chromium
           playwright install-deps
+
+      - name: Test scraper safeguards
+        run: python -m unittest discover -s scrapers -p 'test_*.py'
 
       - name: Run GCR scraper
         id: gcr
@@ -86,20 +96,13 @@ jobs:
           cd scrapers
           python airmiles_scraper.py
 
-      - name: Alert on scraper failure
-        if: steps.gcr.outcome == 'failure' || steps.rakuten.outcome == 'failure' || steps.aeroplan.outcome == 'failure' || steps.tcb.outcome == 'failure' || steps.swagbucks.outcome == 'failure' || steps.airmiles.outcome == 'failure'
+      - name: Update scraper alerts and report recoveries
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          FAILED=""
-          [ "${{ steps.gcr.outcome }}" = "failure" ] && FAILED="$FAILED- GCR\n"
-          [ "${{ steps.rakuten.outcome }}" = "failure" ] && FAILED="$FAILED- Rakuten\n"
-          [ "${{ steps.aeroplan.outcome }}" = "failure" ] && FAILED="$FAILED- Aeroplan\n"
-          [ "${{ steps.tcb.outcome }}" = "failure" ] && FAILED="$FAILED- TopCashback\n"
-          [ "${{ steps.swagbucks.outcome }}" = "failure" ] && FAILED="$FAILED- Swagbucks\n"
-          [ "${{ steps.airmiles.outcome }}" = "failure" ] && FAILED="$FAILED- Air Miles\n"
-
-          gh issue create \
-            --title "Scraper failure on $(date -u '+%Y-%m-%d %H:%M UTC')" \
-            --label "scraper-alert" \
-            --body "$(printf "The following scrapers failed during the [workflow run](${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}):\n\n${FAILED}\nData from the last successful run is still being served (at most 12h old). Check the run logs for details.")"
+          OUTCOME_GCR: ${{ steps.gcr.outcome }}
+          OUTCOME_RAKUTEN: ${{ steps.rakuten.outcome }}
+          OUTCOME_AEROPLAN: ${{ steps.aeroplan.outcome }}
+          OUTCOME_TCB: ${{ steps.tcb.outcome }}
+          OUTCOME_SWAGBUCKS: ${{ steps.swagbucks.outcome }}
+          OUTCOME_AIRMILES: ${{ steps.airmiles.outcome }}
+        run: python scrapers/scraper_alerts.py

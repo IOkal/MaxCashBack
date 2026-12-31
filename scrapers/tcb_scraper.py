@@ -9,16 +9,24 @@ model stores one current rate per retailer/source.
 """
 
 import os
-from urllib.parse import urljoin
 import re
+import time
+from urllib.parse import urljoin
 
-from playwright.sync_api import sync_playwright
+from playwright.sync_api import Error as PlaywrightError, Page, sync_playwright
 
 from base_scraper import BaseScraper, ScrapedRate
 
 TCB_CANADA_URL = "https://www.topcashback.com/category/canada-retailers/"
 TCB_BASE_URL = "https://www.topcashback.com"
 MAX_PAGES = 30
+RETRY_DELAYS = (5, 15, 30)
+# Last verified full catalog (run #350). Also check the live total in case it grows.
+BASELINE_RETAILERS = 223
+
+
+class IncompletePage(RuntimeError):
+    """The requested page is temporarily unavailable or has not finished loading."""
 
 
 def parse_tcb_rate(text: str) -> tuple[float, bool, str]:
@@ -48,10 +56,95 @@ def parse_tcb_rate(text: str) -> tuple[float, bool, str]:
 class TCBScraper(BaseScraper):
     SOURCE_SLUG = "tcb"
     SOURCE_NAME = "TopCashback"
+    REQUIRE_ATOMIC_BATCH = True
+
+    def _read_page(self, page: Page, url: str, offset: int) -> tuple[list[dict], int]:
+        response = page.goto(url, wait_until="domcontentloaded", timeout=30_000)
+        if response is None:
+            raise IncompletePage("No response")
+        status = response.status
+        if status == 408 or status >= 500:
+            raise IncompletePage(f"HTTP {status}")
+        if status >= 400:
+            # No page beyond the advertised final one should ever be requested.
+            raise RuntimeError(f"TopCashback returned HTTP {status} for {url}")
+
+        # The initial document can be a 202. Wait for the actual catalog,
+        # independent of background requests from analytics and ads.
+        try:
+            page.locator("a.cat-result .cat-result-info__rate").first.wait_for(
+                state="attached", timeout=15_000
+            )
+            pagination = page.locator("#paginationPanel").inner_text(timeout=5_000)
+        except PlaywrightError as exc:
+            raise IncompletePage(f"Catalog not ready (initial HTTP {status})") from exc
+
+        # e.g. "1 - 25 of 223 results". Check the range to detect repeated
+        # pages and partially rendered lists even near the end of the catalog.
+        match = re.search(r"(\d+)\s+of\s+(\d+)\s+results?", pagination.replace(",", ""), re.I)
+        if not match:
+            raise IncompletePage("Missing catalog result count")
+        end, total = map(int, match.groups())
+        cards = page.locator("a.cat-result").evaluate_all(
+            """
+            cards => cards.map(a => ({
+                name: a.querySelector('.cat-result-info__name')?.textContent || '',
+                rate: a.querySelector('.cat-result-info__rate')?.textContent || '',
+                href: a.getAttribute('href') || '',
+            }))
+            """
+        )
+        if not cards or offset + len(cards) != end or end > total:
+            raise IncompletePage(f"Got {len(cards)} cards after {offset}, expected through {end}/{total}")
+        return cards, total
+
+    def _fetch_page(self, page: Page, number: int, offset: int) -> tuple[list[dict], int]:
+        url = f"{TCB_CANADA_URL}?page={number}&orderBy=popularity"
+        for attempt in range(len(RETRY_DELAYS) + 1):
+            try:
+                return self._read_page(page, url, offset)
+            except (PlaywrightError, IncompletePage) as exc:
+                if attempt == len(RETRY_DELAYS):
+                    raise RuntimeError(
+                        f"TopCashback page {number} failed after {attempt + 1} attempts: {exc}"
+                    ) from exc
+                delay = RETRY_DELAYS[attempt]
+                self.logger.warning("Page %d: %s. Retrying in %ds", number, exc, delay)
+                time.sleep(delay)
+
+    def _collect(self, page: Page) -> list[ScrapedRate]:
+        rates: dict[str, ScrapedRate] = {}
+        offset = 0
+        expected = BASELINE_RETAILERS
+        for number in range(1, MAX_PAGES + 1):
+            cards, total = self._fetch_page(page, number, offset)
+            expected = max(expected, total)
+            offset += len(cards)
+            self.logger.info("TopCashback page %d: %d/%d listings", number, offset, total)
+            for card in cards:
+                name = " ".join(card["name"].split())
+                display = " ".join(card["rate"].split())
+                href = card["href"].strip()
+                if not name or not display or not href:
+                    continue
+                value, up_to, kind = parse_tcb_rate(display)
+                if not value and "no cash back" not in display.lower():
+                    continue  # Unknown formats must not overwrite a known rate with zero.
+                url = urljoin(TCB_BASE_URL, href)
+                rates[url] = ScrapedRate(name, value, kind, display, up_to, url)
+            if offset == total:
+                break
+        else:
+            raise RuntimeError(f"TopCashback pagination exceeded {MAX_PAGES} pages")
+
+        if len(rates) * 10 < expected * 9:
+            raise RuntimeError(
+                f"TopCashback: only {len(rates)}/{expected} valid unique retailers, "
+                "below 90%. Refusing to save."
+            )
+        return list(rates.values())
 
     def scrape(self) -> list[ScrapedRate]:
-        rates: list[ScrapedRate] = []
-        seen_keys: set[str] = set()
         headless = os.environ.get("TCB_HEADLESS", "false").lower() not in {
             "0",
             "false",
@@ -60,73 +153,10 @@ class TCBScraper(BaseScraper):
 
         with sync_playwright() as p:
             browser = p.chromium.launch(headless=headless)
-            context = browser.new_context()
-            page = context.new_page()
-
-            for page_number in range(1, MAX_PAGES + 1):
-                url = f"{TCB_CANADA_URL}?page={page_number}&orderBy=popularity"
-                self.logger.info(f"Fetching TCB Canada page {page_number}: {url}")
-
-                try:
-                    response = page.goto(url, wait_until="networkidle", timeout=30000)
-                except Exception as e:
-                    self.logger.error(f"Failed to load {url}: {e}")
-                    break
-
-                cards = page.evaluate(
-                    """
-                    () => Array.from(document.querySelectorAll('a.cat-result')).map(a => ({
-                        name: (a.querySelector('.cat-result-info__name')?.textContent || '').trim(),
-                        rate: (a.querySelector('.cat-result-info__rate')?.textContent || '').trim(),
-                        href: a.getAttribute('href') || '',
-                    }))
-                    """
-                )
-                self.logger.info(f"Found {len(cards)} TCB retailer cards on page {page_number}")
-
-                if not cards:
-                    status = response.status if response else "no response"
-                    message = (
-                        "TCB page returned no retailer cards "
-                        f"(status={status}, title={page.title()!r}, url={page.url!r})"
-                    )
-                    if page_number == 1:
-                        self.logger.error(message)
-                    else:
-                        self.logger.info(message)
-                    break
-
-                for card in cards:
-                    try:
-                        store_name = " ".join(card["name"].split())
-                        rate_text = " ".join(card["rate"].split())
-                        if not store_name or not rate_text:
-                            continue
-
-                        href = card["href"].strip()
-                        source_url = urljoin(TCB_BASE_URL, href) if href else None
-                        dedupe_key = source_url or store_name.lower()
-                        if dedupe_key in seen_keys:
-                            continue
-                        seen_keys.add(dedupe_key)
-
-                        rate_value, is_up_to, rate_type = parse_tcb_rate(rate_text)
-                        rates.append(
-                            ScrapedRate(
-                                store_name=store_name,
-                                rate_value=rate_value,
-                                rate_type=rate_type,
-                                rate_display=rate_text,
-                                is_up_to=is_up_to,
-                                source_url=source_url,
-                            )
-                        )
-                    except Exception as e:
-                        self.logger.error(f"Error parsing TCB retailer card: {e}")
-
-            browser.close()
-
-        return rates
+            try:
+                return self._collect(browser.new_page())
+            finally:
+                browser.close()
 
 
 if __name__ == "__main__":

@@ -60,7 +60,9 @@ export type SiteStatus = {
   trackedStores: number
   trackedPortals: number
   latestUpdate: string | null
+  portalUpdates: Record<string, string | null>
   highestRate: number | null
+  highestRateLastSeen: string | null
 }
 
 function startOfUtcDay(date: Date): Date {
@@ -253,6 +255,7 @@ export async function searchRetailers(query: string, limit = 8): Promise<Retaile
 
 export type PopularRetailer = Retailer & {
   best_rate: string | null
+  best_rate_last_seen_at: string | null
 }
 
 export async function getFeaturedRetailers(limit = 30): Promise<PopularRetailer[]> {
@@ -270,21 +273,25 @@ export async function getFeaturedRetailers(limit = 30): Promise<PopularRetailer[
   const slugs = retailers.map((r) => r.slug)
   const { data: rates } = await supabase
     .from('current_rates')
-    .select('retailer_slug, rate_display, effective_cash_percentage')
+    .select('retailer_slug, rate_display, effective_cash_percentage, last_seen_at')
     .in('retailer_slug', slugs)
     .order('effective_cash_percentage', { ascending: false, nullsFirst: false })
 
   // Group: keep only the best rate per retailer
-  const bestBySlug = new Map<string, string>()
+  const bestBySlug = new Map<string, { display: string; lastSeen: string }>()
   for (const rate of rates ?? []) {
     if (!bestBySlug.has(rate.retailer_slug)) {
-      bestBySlug.set(rate.retailer_slug, rate.rate_display ?? `${rate.effective_cash_percentage}%`)
+      bestBySlug.set(rate.retailer_slug, {
+        display: rate.rate_display ?? `${rate.effective_cash_percentage}%`,
+        lastSeen: rate.last_seen_at,
+      })
     }
   }
 
   return retailers.map((r) => ({
     ...r,
-    best_rate: bestBySlug.get(r.slug) ?? null,
+    best_rate: bestBySlug.get(r.slug)?.display ?? null,
+    best_rate_last_seen_at: bestBySlug.get(r.slug)?.lastSeen ?? null,
   }))
 }
 
@@ -366,21 +373,18 @@ export async function getHighestEarnRates(limit = 30): Promise<CashbackRate[]> {
 }
 
 export async function getSiteStatus(): Promise<SiteStatus> {
-  const [retailersResult, sourcesResult, freshnessResult, topRateResult] = await Promise.all([
+  const [retailersResult, sourcesResult, topRateResult] = await Promise.all([
     supabase.from('retailers').select('*', { count: 'exact', head: true }),
     supabase
       .from('sources')
-      .select('*', { count: 'exact', head: true })
-      .eq('is_active', true),
+      .select('slug, cashback_rates(last_seen_at)')
+      .eq('is_active', true)
+      .eq('cashback_rates.is_current', true)
+      .order('last_seen_at', { referencedTable: 'cashback_rates', ascending: false })
+      .limit(1, { referencedTable: 'cashback_rates' }),
     supabase
       .from('current_rates')
-      .select('last_seen_at')
-      .order('last_seen_at', { ascending: false })
-      .limit(1)
-      .maybeSingle(),
-    supabase
-      .from('current_rates')
-      .select('effective_cash_percentage')
+      .select('effective_cash_percentage, last_seen_at')
       .not('effective_cash_percentage', 'is', null)
       .order('effective_cash_percentage', { ascending: false })
       .limit(1)
@@ -395,18 +399,26 @@ export async function getSiteStatus(): Promise<SiteStatus> {
     console.error('[db] getSiteStatus sources failed:', sourcesResult.error.message)
   }
 
-  if (freshnessResult.error) {
-    console.error('[db] getSiteStatus freshness failed:', freshnessResult.error.message)
-  }
-
   if (topRateResult.error) {
     console.error('[db] getSiteStatus topRate failed:', topRateResult.error.message)
   }
 
+  const portalUpdates: SiteStatus['portalUpdates'] = {}
+  let latestUpdate: string | null = null
+  for (const source of sourcesResult.data ?? []) {
+    const lastSeen = source.cashback_rates[0]?.last_seen_at ?? null
+    portalUpdates[source.slug] = lastSeen
+    if (lastSeen && (!latestUpdate || Date.parse(lastSeen) > Date.parse(latestUpdate))) {
+      latestUpdate = lastSeen
+    }
+  }
+
   return {
     trackedStores: retailersResult.count ?? 0,
-    trackedPortals: sourcesResult.count ?? 0,
-    latestUpdate: freshnessResult.data?.last_seen_at ?? null,
+    trackedPortals: sourcesResult.data?.length ?? 0,
+    latestUpdate,
+    portalUpdates,
     highestRate: topRateResult.data?.effective_cash_percentage ?? null,
+    highestRateLastSeen: topRateResult.data?.last_seen_at ?? null,
   }
 }

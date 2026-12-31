@@ -1,6 +1,7 @@
 import Link from 'next/link'
 import { Suspense } from 'react'
 import AdSlot from '@/components/AdSlot'
+import RateWarning from '@/components/RateWarning'
 import SearchBox from '@/components/SearchBox'
 import StoreLogo from '@/components/StoreLogo'
 import {
@@ -27,12 +28,13 @@ function formatStatusTimestamp(dateString: string | null): string {
   }).format(new Date(dateString))
 }
 
-function timeAgo(dateStr: string): string {
+function portalUpdate(dateStr: string | null): string {
+  if (!dateStr) return 'Update time unavailable'
   const diff = Date.now() - new Date(dateStr).getTime()
   const hours = Math.floor(diff / 3_600_000)
-  if (hours < 1) return 'just now'
-  if (hours < 24) return `${hours}h ago`
-  return `${Math.floor(hours / 24)}d ago`
+  if (hours < 1) return 'Updated within the hour'
+  if (hours < 24) return `Updated ${hours}h ago`
+  return `Updated ${Math.floor(hours / 24)}d ago`
 }
 
 /* ─── Hero ───────────────────────────────────────────────── */
@@ -44,12 +46,13 @@ function Hero({ status }: { status: SiteStatus }) {
   return (
     <section className="border-b border-mcb-line bg-mcb-surface px-5 pb-11 pt-16 md:px-10">
       <div className="mx-auto max-w-[1200px]">
-        {/* Live chip */}
+        {/* Latest successful update across portals */}
         <div className="mb-5 flex items-center gap-2">
           <span className="h-1.5 w-1.5 rounded-full bg-mcb-pos shadow-[0_0_0_3px_oklch(0.55_0.13_155/0.15)]" />
           <span className="text-[12px] uppercase tracking-wide text-mcb-ink-soft">
-            Live · {status.latestUpdate ? formatStatusTimestamp(status.latestUpdate) + ' UTC' : 'Updating'}
+            Last update · {status.latestUpdate ? formatStatusTimestamp(status.latestUpdate) + ' UTC' : 'Unavailable'}
           </span>
+          <RateWarning lastSeen={status.latestUpdate} />
         </div>
 
         {/* Headline */}
@@ -93,15 +96,16 @@ function Hero({ status }: { status: SiteStatus }) {
           {[
             { v: storeCount.toLocaleString(), l: 'Stores tracked' },
             { v: String(portalCount), l: 'Portals compared' },
-            { v: status.highestRate != null ? `${Math.round(status.highestRate)}%` : '—', l: 'Highest live rate' },
-            { v: '24h', l: 'Update cadence' },
+            { v: status.highestRate != null ? `${Math.round(status.highestRate)}%` : '—', l: 'Highest rate', lastSeen: status.highestRateLastSeen },
+            { v: '12h', l: 'Scheduled interval' },
           ].map((s, i) => (
             <div
               key={s.l}
               className={i > 0 ? 'border-l border-mcb-line pl-6' : ''}
             >
-              <div className="font-serif text-4xl text-mcb-ink" style={{ letterSpacing: -0.8, lineHeight: 1 }}>
+              <div className="flex flex-wrap items-center gap-2 font-serif text-4xl text-mcb-ink" style={{ letterSpacing: -0.8, lineHeight: 1 }}>
                 {s.v}
+                {s.lastSeen && <RateWarning lastSeen={s.lastSeen} />}
               </div>
               <div className="mt-1.5 text-[11px] uppercase tracking-wide text-mcb-ink-mute">
                 {s.l}
@@ -140,10 +144,10 @@ async function DualBoards() {
           <div className="mb-4 flex items-baseline justify-between">
             <div>
               <div className="mb-1.5 text-[11px] uppercase tracking-wider text-mcb-accent-ink">
-                Live · ranked by effective cash
+                Ranked by effective cash
               </div>
               <h2 className="font-serif text-[34px] text-mcb-ink" style={{ letterSpacing: -0.8, fontWeight: 400 }}>
-                Top rates right now
+                Top rates
               </h2>
             </div>
           </div>
@@ -170,6 +174,7 @@ async function DualBoards() {
                 <span className="truncate text-[13px] font-medium text-mcb-ink">
                   {r.retailer_name}
                 </span>
+                <RateWarning lastSeen={r.last_seen_at} />
               </div>
               <div className="tabular-nums text-right text-[16px] font-semibold text-mcb-ink">
                 {r.effective_cash_percentage != null
@@ -216,6 +221,7 @@ async function DualBoards() {
                 <span className="truncate text-[13px] font-medium text-mcb-ink">
                   {r.name}
                 </span>
+                <RateWarning lastSeen={r.best_rate_last_seen_at} />
               </div>
               <div className="tabular-nums truncate text-right text-[14px] font-semibold text-mcb-ink">
                 {r.best_rate ?? '—'}
@@ -240,13 +246,13 @@ function BillboardAd() {
 
 /* ─── Portal Grid ────────────────────────────────────────── */
 
-function PortalGrid({ latestUpdate }: { latestUpdate: string | null }) {
+function PortalGrid({ portalUpdates }: Pick<SiteStatus, 'portalUpdates'>) {
   const portals = [
     { id: 'rakuten', name: 'Rakuten.ca', short: 'RK', color: '#BF0000', url: 'https://www.rakuten.ca' },
     { id: 'gcr', name: 'Great Canadian Rebates', short: 'GCR', color: '#006B3C', url: 'https://www.greatcanadianrebates.ca' },
     { id: 'swagbucks', name: 'Swagbucks', short: 'SB', color: '#0A7AA6', url: 'https://www.swagbucks.com' },
     { id: 'aeroplan', name: 'Aeroplan eStore', short: 'AE', color: '#D3273E', url: 'https://www.aircanada.com/ca/en/aco/home/aeroplan/estore.html' },
-    { id: 'topcashback', name: 'TopCashback', short: 'TCB', color: '#E8344C', url: 'https://www.topcashback.com' },
+    { id: 'tcb', name: 'TopCashback', short: 'TCB', color: '#E8344C', url: 'https://www.topcashback.com' },
     { id: 'airmiles', name: 'Air Miles Shops', short: 'AM', color: '#0066A4', url: 'https://www.airmilesshops.ca' },
   ]
 
@@ -280,8 +286,9 @@ function PortalGrid({ latestUpdate }: { latestUpdate: string | null }) {
               </div>
               <div className="min-w-0 flex-1">
                 <div className="text-[14px] font-medium text-mcb-ink">{p.name}</div>
-                <div className="tabular-nums text-[12px] text-mcb-ink-mute">
-                  Tracked · updated {latestUpdate ? timeAgo(latestUpdate) : 'recently'}
+                <div className="flex flex-wrap items-center gap-2 tabular-nums text-[12px] text-mcb-ink-mute">
+                  {portalUpdate(portalUpdates[p.id])}
+                  <RateWarning lastSeen={portalUpdates[p.id]} />
                 </div>
               </div>
               <span className="text-[12px] text-mcb-ink-soft">&rarr;</span>
@@ -331,7 +338,7 @@ async function HomeContent() {
 
       <BillboardAd />
 
-      <PortalGrid latestUpdate={status.latestUpdate} />
+      <PortalGrid portalUpdates={status.portalUpdates} />
     </>
   )
 }

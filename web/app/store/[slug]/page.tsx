@@ -4,9 +4,10 @@ import { notFound } from 'next/navigation'
 import Link from 'next/link'
 import type { Metadata } from 'next'
 import AdSlot from '@/components/AdSlot'
+import RateWarning from '@/components/RateWarning'
 import StoreLogo from '@/components/StoreLogo'
 import WaitlistSignup from '@/components/WaitlistSignup'
-import PortalBadge, { PortalDot, getPortalColor } from '@/components/PortalBadge'
+import PortalBadge, { PortalDot } from '@/components/PortalBadge'
 import { getRetailerBySlug, getStoreRateHistory, getStoreRates } from '@/lib/db'
 import { getSupabaseAdmin } from '@/lib/supabase-admin'
 import type { CashbackRate, StoreHistoryPoint, StoreRateHistory } from '@/lib/db'
@@ -109,6 +110,7 @@ function RateRow({ rate, isTop, badgeLabel }: { rate: CashbackRate; isTop: boole
               </span>
             )}
           </div>
+          <RateWarning lastSeen={rate.last_seen_at} />
         </div>
       </div>
 
@@ -540,7 +542,7 @@ async function StoreContent({ params }: { params: Promise<{ slug: string }> }) {
                 {rates[0] && (
                   <>
                     <span className="text-mcb-ink-mute">·</span>
-                    <span>Updated {timeAgo(rates[0].last_seen_at)}</span>
+                    <span>Top rate checked {timeAgo(rates[0].last_seen_at)}</span>
                   </>
                 )}
               </div>

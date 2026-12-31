@@ -25,6 +25,7 @@ class BaseScraper(abc.ABC):
     # Subclasses must set these
     SOURCE_SLUG: str = ""    # e.g. 'rakuten', 'gcr', 'aeroplan'
     SOURCE_NAME: str = ""    # e.g. 'Rakuten.ca'
+    REQUIRE_ATOMIC_BATCH = False
 
     def __init__(self):
         self.logger = logging.getLogger(self.SOURCE_SLUG)
@@ -84,6 +85,8 @@ class BaseScraper(abc.ABC):
                         refreshed += 1
                 except Exception as e:
                     self.logger.error(f"Error processing {rate.store_name}: {e}")
+                    if self.REQUIRE_ATOMIC_BATCH:
+                        raise  # get_connection rolls back the entire batch
 
             self.logger.info(
                 f"Inserted {inserted} changed rates and refreshed {refreshed} unchanged rates out of {len(rates)}"
