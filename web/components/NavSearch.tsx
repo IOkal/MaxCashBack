@@ -37,7 +37,7 @@ function highlightMatch(text: string, query: string) {
 
 export default function NavSearch() {
   const pathname = usePathname()
-  const isHomepage = pathname === '/'
+  const hasPageSearch = pathname === '/' || pathname === '/beta/compare'
 
   const [query, setQuery] = useState('')
   const [open, setOpen] = useState(false)
@@ -138,8 +138,7 @@ export default function NavSearch() {
   const dropdownOpen = open && (hasQuery || document.activeElement === inputRef.current)
   const showNoResults = hasQuery && !loading && matches.length === 0
 
-  // On homepage, hide the nav search (the hero has its own)
-  if (isHomepage) return null
+  if (hasPageSearch) return null
 
   return (
     <div ref={wrapperRef} className="relative w-full">
